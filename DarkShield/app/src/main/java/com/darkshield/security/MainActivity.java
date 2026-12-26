@@ -1,59 +1,63 @@
 package com.darkshield.security;
 
+import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Bundle;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
-import android.os.PersistableBundle;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.provider.Settings;
-import android.net.Uri;
-import android.text.SpannableStringBuilder;
-import android.text.Spanned;
-import android.text.style.ClickableSpan;
-import android.view.View;
 import android.view.MotionEvent;
-import android.widget.Toast;
+import android.view.View;
 import android.widget.Button;
-import android.widget.TextView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+import com.darkshield.security.analysis.StaticApkAnalyzer;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public class MainActivity extends android.app.Activity {
-    private TextView score, summary, report, lastScan, nextAction, coverageHint;
-    private TextView countCritical, countHigh, countMedium, countLow;
-    private ScanProgressView scanProgress;
-    private TextView scanProgressStage;
-    private View progressContainer;
-    private Button scan, cancelScan, remediation, securitySettings, share, copy;
-    private ScanReport lastScanReport;
-    private ScanTimingTracker scanTimingTracker;
-    private String lastReport = "";
+    private static final int REQUEST_NOTIFICATIONS = 1;
     private static final String PREFS = "darkshield_ui";
     private static final String KEY_LAST_SCAN_MILLIS = "last_scan_millis";
+    private TextView score, summary, report, lastScan, nextAction, coverageHint;
+    private ScanProgressView scanProgress;
+    private View resultSection;
+    private Button scan, cancelScan, remediation, toggleTechnical;
+    private Switch appWatch;
+    private ResultsPresenter results;
+    private ScanReport lastScanReport;
+    private String lastReport = "";
+
     private final ExecutorService exec = Executors.newSingleThreadExecutor();
-    private java.util.concurrent.Future<?> scanTask;
-    private volatile boolean cancelRequested;
+    private Future<?> scanTask;
+    private boolean cancelRequested;
+
     private final Handler progressHandler = new Handler(Looper.getMainLooper());
-    private volatile long phaseStartedAt;
-    private volatile String currentPhase = "Preparando inventário…";
+    private long phaseStartedAt;
     private final Runnable phaseTicker = new Runnable() {
         @Override public void run() {
-            if (progressContainer != null && progressContainer.getVisibility() == View.VISIBLE) {
-                long elapsed = Math.max(0L, (System.nanoTime() - phaseStartedAt) / 1_000_000_000L);
-                lastScan.setText("VERIFICAÇÃO EM ANDAMENTO • " + currentPhase + " • " + elapsed + "s nesta fase");
-                progressHandler.postDelayed(this, 1000L);
-            }
+            long elapsed = Math.max(0L, (System.nanoTime() - phaseStartedAt) / 1_000_000_000L);
+            lastScan.setText("Nesta etapa há " + elapsed + " s");
+            progressHandler.postDelayed(this, 1000L);
         }
     };
 
@@ -66,31 +70,61 @@ public class MainActivity extends android.app.Activity {
         lastScan = findViewById(R.id.last_scan);
         nextAction = findViewById(R.id.next_action);
         coverageHint = findViewById(R.id.coverage_hint);
-        countCritical = findViewById(R.id.count_critical);
-        countHigh = findViewById(R.id.count_high);
-        countMedium = findViewById(R.id.count_medium);
-        countLow = findViewById(R.id.count_low);
-        progressContainer = findViewById(R.id.progress_container);
         scanProgress = findViewById(R.id.scan_progress);
-        scanProgressStage = findViewById(R.id.scan_progress_stage);
+        resultSection = findViewById(R.id.result_section);
         scan = findViewById(R.id.scan);
         cancelScan = findViewById(R.id.cancel_scan);
         remediation = findViewById(R.id.remediation);
-        securitySettings = findViewById(R.id.settings);
-        share = findViewById(R.id.share);
-        copy = findViewById(R.id.copy);
+        toggleTechnical = findViewById(R.id.toggle_technical);
+        results = new ResultsPresenter(this);
         protectSensitiveAction(remediation);
 
         scan.setOnClickListener(v -> startScan());
         cancelScan.setOnClickListener(v -> cancelActiveScan());
         remediation.setOnClickListener(v -> showRemediationCenter());
-        securitySettings.setOnClickListener(v -> openSecuritySettings());
-        share.setOnClickListener(v -> shareReport());
-        copy.setOnClickListener(v -> copyReport());
+        toggleTechnical.setOnClickListener(v ->
+                showTechnicalDetails(report.getVisibility() != View.VISIBLE));
+        findViewById(R.id.settings).setOnClickListener(v -> openSecuritySettings());
+        findViewById(R.id.share).setOnClickListener(v -> shareReport());
+        findViewById(R.id.copy).setOnClickListener(v -> copyReport());
         restoreLastScanTimestamp();
-        share.setEnabled(false);
-        copy.setEnabled(false);
-        summary.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+
+        appWatch = findViewById(R.id.app_watch);
+        appWatch.setChecked(AppWatch.isEnabled(this));
+        appWatch.setOnClickListener(v -> changeAppWatch(appWatch.isChecked()));
+    }
+
+    private void changeAppWatch(boolean enable) {
+        if (!enable) {
+            AppWatch.disable(this);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            appWatch.setChecked(false);
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS},
+                    REQUEST_NOTIFICATIONS);
+            return;
+        }
+        boolean scheduled = AppWatch.enable(this);
+        appWatch.setChecked(scheduled);
+        Toast.makeText(this, scheduled
+                        ? "Vigia ativada."
+                        : "O Android não permitiu ativar a vigia.",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    @Override public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != REQUEST_NOTIFICATIONS) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            changeAppWatch(true);
+        } else {
+            Toast.makeText(this, "Sem permitir notificações, a vigia não consegue avisar você.",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override protected void onDestroy() {
@@ -101,202 +135,184 @@ public class MainActivity extends android.app.Activity {
 
     private void startScan() {
         cancelRequested = false;
-        cancelScan.setVisibility(View.VISIBLE);
+        lastScanReport = null;
+        lastReport = "";
+        resultSection.setVisibility(View.GONE);
+        cancelScan.setText("Cancelar verificação");
         cancelScan.setEnabled(true);
+        cancelScan.setVisibility(View.VISIBLE);
         scan.setEnabled(false);
-        scan.setText("VERIFICANDO…");
-        share.setEnabled(false);
-        copy.setEnabled(false);
-        remediation.setEnabled(false);
-        progressContainer.setVisibility(View.VISIBLE);
+        scan.setText("Verificando…");
+        score.setText("Verificando…");
+        score.setTextColor(getColor(R.color.text_primary));
         scanProgress.setPercent(0);
-        currentPhase = "Preparando inventário…";
-        phaseStartedAt = System.nanoTime();
-        scanProgressStage.setText(currentPhase);
+        enterPhase("Preparando inventário…");
         progressHandler.removeCallbacks(phaseTicker);
         progressHandler.post(phaseTicker);
-        score.setText("Verificando…");
-        summary.setText("Analisando indicadores locais do Android");
-        lastScan.setText("VERIFICAÇÃO EM ANDAMENTO");
-        nextAction.setText("Aguarde enquanto o DarkShield analisa o dispositivo.");
-        report.setText("");
-        countCritical.setText("CRÍTICO\n0");
-        countHigh.setText("ALTO\n0");
-        countMedium.setText("MÉDIO\n0");
-        countLow.setText("BAIXO\n0");
 
         final long startedAt = System.nanoTime();
-        scanTimingTracker = new ScanTimingTracker();
+        final ScanTimingTracker timings = new ScanTimingTracker();
         scanTask = exec.submit(() -> {
             try {
-                List<ScanFinding> findings = new SecurityScanner(this).scan(
-                        new SecurityScanner.ProgressListener() {
-                            @Override public void onProgress(int completed, int total, String packageName) {
-                                int percent = total <= 0 ? 5 : 5 + (int) ((completed * 80L) / total);
-                                String label = packageName == null || packageName.isEmpty()
-                                        ? "Preparando inventário…"
-                                        : packageName;
-                                runOnUiThread(() -> {
-                                    if (isFinishing() || isDestroyed()) return;
-                                    scanProgress.setPercent(percent);
-                                    scanProgressStage.setText(label);
-                                    summary.setText("Analisando aplicativo " + completed + "/" + total
-                                            + "\n" + label);
-                                    lastScan.setText("VERIFICAÇÃO EM ANDAMENTO • " + percent + "%");
-                                });
-                            }
-
-                            @Override public void onPackageStart(int completed, int total, String packageName) {
-                                runOnUiThread(() -> {
-                                    if (isFinishing() || isDestroyed()) return;
-                                    currentPhase = "Analisando aplicativo";
-                                    phaseStartedAt = System.nanoTime();
-                                    scanProgressStage.setText(packageName == null ? "Aplicativo" : packageName);
-                                    summary.setText("Analisando aplicativo " + (completed + 1) + "/" + total
-                                            + "\n" + (packageName == null ? "pacote desconhecido" : packageName));
-                                    lastScan.setText("VERIFICAÇÃO EM ANDAMENTO • aplicativo " + (completed + 1) + "/" + total);
-                                });
-                            }
-
-                            @Override public void onPackageComplete(int completed, int total, String packageName, long durationMillis,
-                                                                    com.darkshield.security.analysis.StaticApkAnalyzer.TimingSnapshot timing) {
-                                scanTimingTracker.record(packageName, durationMillis, timing);
-                                final String pkg = packageName == null || packageName.isEmpty() ? "pacote desconhecido" : packageName;
-                                final String duration = formatDuration(durationMillis);
-                                runOnUiThread(() -> {
-                                    if (isFinishing() || isDestroyed()) return;
-                                    lastScan.setText("VERIFICAÇÃO EM ANDAMENTO • " + completed + "/" + total
-                                            + " • último aplicativo: " + pkg + " • " + duration);
-                                });
-                            }
-
-                            @Override public void onStage(String stage) {
-                                runOnUiThread(() -> {
-                                    if (isFinishing() || isDestroyed()) return;
-                                    currentPhase = stage;
-                                    phaseStartedAt = System.nanoTime();
-                                    scanProgressStage.setText(stage);
-                                    summary.setText(stage);
-                                    lastScan.setText("VERIFICAÇÃO EM ANDAMENTO • " + stage);
-                                });
-                            }
-                        });
-                long durationMillis = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
-                runOnUiThread(() -> finishScan(findings, durationMillis));
-            } catch (Exception e) {
-                long durationMillis = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
+                List<ScanFinding> findings =
+                        new SecurityScanner(this).scan(new UiProgressListener(timings));
+                long durationMillis = elapsedMillis(startedAt);
+                runOnUiThread(() -> finishScan(findings, timings, durationMillis));
+            } catch (Exception | OutOfMemoryError e) {
+                long durationMillis = elapsedMillis(startedAt);
                 runOnUiThread(() -> finishScanError(e, durationMillis));
             }
         });
     }
 
+    /** Forwards scanner events, which arrive on the worker thread, to the UI thread. */
+    private final class UiProgressListener implements SecurityScanner.ProgressListener {
+        private final ScanTimingTracker timings;
 
-    private int progressForStage(String stage) {
-        if (stage == null) return 5;
-        if (stage.contains("Preparando")) return 5;
-        if (stage.contains("Analisando aplicativos")) return 10;
-        if (stage.contains("serviços especiais")) return 88;
-        if (stage.contains("Correlacionando")) return 92;
-        if (stage.contains("integridade")) return 95;
-        if (stage.contains("rede")) return 98;
-        if (stage.contains("Finalizando")) return 99;
-        return 85;
+        UiProgressListener(ScanTimingTracker timings) {
+            this.timings = timings;
+        }
+
+        @Override public void onProgress(int completed, int total, String packageName) {
+            int percent = total <= 0 ? 5 : 5 + (int) ((completed * 80L) / total);
+            updateUi(() -> advanceProgress(percent));
+        }
+
+        @Override public void onPackageStart(int completed, int total, String packageName) {
+            updateUi(() -> enterPhase("Aplicativo " + (completed + 1) + " de " + total
+                    + "\n" + (packageName == null ? "pacote desconhecido" : packageName)));
+        }
+
+        @Override public void onPackageComplete(
+                int completed, int total, String packageName, long durationMillis,
+                StaticApkAnalyzer.TimingSnapshot timing) {
+            timings.record(packageName, durationMillis, timing);
+        }
+
+        @Override public void onStage(String stage) {
+            updateUi(() -> {
+                enterPhase(stage);
+                advanceProgress(UiText.progressForStage(stage));
+            });
+        }
+
+        private void updateUi(Runnable update) {
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed() && !cancelRequested) update.run();
+            });
+        }
+    }
+
+    private void enterPhase(String phase) {
+        phaseStartedAt = System.nanoTime();
+        summary.setText(phase);
+    }
+
+    private void advanceProgress(int percent) {
+        if (percent > scanProgress.getPercent()) scanProgress.setPercent(percent);
+    }
+
+    private static long elapsedMillis(long startedAt) {
+        return Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
     }
 
     private void cancelActiveScan() {
         if (scanTask == null || scanTask.isDone()) return;
         cancelRequested = true;
         cancelScan.setEnabled(false);
-        cancelScan.setText("CANCELANDO…");
+        cancelScan.setText("Cancelando…");
         scanTask.cancel(true);
     }
 
-    private void finishScan(List<ScanFinding> findings, long durationMillis) {
+    /** Returns the controls to rest, whatever the outcome of the scan was. */
+    private void leaveScanningState(String scanLabel) {
+        progressHandler.removeCallbacks(phaseTicker);
+        cancelScan.setVisibility(View.GONE);
+        scan.setText(scanLabel);
+        scan.setEnabled(true);
+    }
+
+    private void finishScan(
+            List<ScanFinding> findings, ScanTimingTracker timings, long durationMillis) {
         // Cancellation can race with the worker finishing. Never publish a completed report
         // after the user has already requested cancellation.
         if (cancelRequested) {
-            finishScanError(new InterruptedException("Verificação cancelada pelo usuário."), durationMillis);
+            finishScanError(new InterruptedException(), durationMillis);
             return;
         }
         if (isFinishing() || isDestroyed()) return;
+        leaveScanningState("Verificar novamente");
+
         ScanReport scanReport = new ScanReport(findings);
         lastScanReport = scanReport;
-        int critical = scanReport.count(ScanFinding.Level.CRITICAL);
-        int high = scanReport.count(ScanFinding.Level.HIGH);
-        int medium = scanReport.count(ScanFinding.Level.MEDIUM);
-        int low = scanReport.count(ScanFinding.Level.LOW);
+        ScanFinding.Level highest = scanReport.highestLevel();
         int risk = scanReport.getScore();
-        countCritical.setText("CRÍTICO\n" + critical);
-        countHigh.setText("ALTO\n" + high);
-        countMedium.setText("MÉDIO\n" + medium);
-        countLow.setText("BAIXO\n" + low);
-        updateSeverityAccessibility(countCritical, "crítico", critical);
-        updateSeverityAccessibility(countHigh, "alto", high);
-        updateSeverityAccessibility(countMedium, "médio", medium);
-        updateSeverityAccessibility(countLow, "baixo", low);
+        int review = scanReport.countRequiringReview();
         String status = scanReport.getStatus();
-        coverageHint.setText("Cobertura desta verificação: " + findings.size()
-                + " registro(s) técnico(s) • " + scanReport.countRequiringReview()
-                + " item(ns) para revisão • " + scanReport.packageSummaries().size()
-                + " pacote(s) com sinais.");
-        String details = scanReport.details();
-        String informational = scanReport.informationalDetails();
-        score.setText(status + "  •  " + risk + "/100");
-        score.setTextColor(risk >= 70
-                ? 0xFFFF6B6B
-                : risk >= 40 ? 0xFFFFC857 : 0xFF66E3A4);
-        String packageSummary = scanReport.packageSummary();
-        ScanTimingTracker.Entry slowestPackage = scanTimingTracker == null ? null : scanTimingTracker.slowest();
-        String timingSummary = slowestPackage == null
-                ? ""
-                : "\nDiagnóstico de desempenho: " + slowestPackage.packageName
-                        + " levou " + formatDuration(slowestPackage.durationMillis) + " na análise profunda."
-                        + formatStaticTiming(slowestPackage.staticApkTiming);
-        String summaryText =
-                "Crítico: " + critical + "   Alto: " + high
-                        + "   Médio: " + medium + "   Baixo: " + low
-                        + "\n" + scanReport.countRequiringReview()
-                        + " item(ns) exigem revisão; " + findings.size() + " registro(s) no total.\n"
-                        + "Pontos heurísticos: " + scanReport.getRawPoints()
-                        + " → score exibido: " + risk + "/100."
-                        + timingSummary + "\n\n";
-        SpannableStringBuilder summaryBuilder = new SpannableStringBuilder(summaryText);
-        if (!packageSummary.isEmpty()) {
-            int packageStart = summaryBuilder.length();
-            summaryBuilder.append("Pacotes com sinais para revisão:\n").append(packageSummary);
-            summaryBuilder.append("\n\n");
-            addPackageLinks(summaryBuilder, packageStart, scanReport);
-        }
-        summaryBuilder.append(
-                "A pontuação é heurística: um achado não prova invasão ou malware."
-        );
-        summary.setText(summaryBuilder, TextView.BufferType.SPANNABLE);
 
-        lastReport = buildShareReport(scanReport, status, risk, details, informational);
-        report.setText(renderReportDetails(details, informational));
-        String timestamp = new SimpleDateFormat("dd/MM/yyyy • HH:mm", Locale.getDefault())
-                .format(new Date());
+        // The colour follows the same severity as the status text. A single severe
+        // finding has a low score and must not be painted as safe.
+        int color = ResultsPresenter.colorFor(highest);
+        scanProgress.showScore(risk, color);
+        score.setText(UiText.sentenceCase(status));
+        score.setTextColor(getColor(color));
+        int packages = scanReport.packageSummaries().size();
+        summary.setText(review == 0
+                ? "Nenhum indicador que exija revisão foi encontrado."
+                : UiText.quantity(review, "item para revisar", "itens para revisar")
+                        + " • " + UiText.quantity(packages, "aplicativo com sinais", "aplicativos com sinais"));
+
         long completedAt = System.currentTimeMillis();
         saveLastScanTimestamp(completedAt);
-        lastScan.setText("Última verificação: " + timestamp + " • duração: " + formatDuration(durationMillis));
-        nextAction.setText(risk >= 70
-                ? "Próximo passo: revise primeiro os itens críticos e altos abaixo."
-                : risk >= 40
-                        ? "Próximo passo: revise os aplicativos e configurações sensíveis listados abaixo."
-                        : "Próximo passo: mantenha o Android e seus aplicativos atualizados e faça verificações periódicas.");
+        lastScan.setText(formatTimestamp(completedAt)
+                + " • duração " + formatDuration(durationMillis));
+        nextAction.setText(nextStep(highest));
+        remediation.setVisibility(
+                RemediationPlanner.plan(findings).isEmpty() ? View.GONE : View.VISIBLE);
 
-        scanProgress.setPercent(100);
-        scanProgressStage.setText("Verificação concluída");
-        progressContainer.setVisibility(View.GONE);
-        progressHandler.removeCallbacks(phaseTicker);
-        cancelScan.setVisibility(View.GONE);
-        cancelScan.setEnabled(false);
-        cancelScan.setText("CANCELAR VERIFICAÇÃO");
-        scan.setText("VERIFICAR NOVAMENTE");
-        scan.setEnabled(true);
-        share.setEnabled(true);
-        copy.setEnabled(true);
-        remediation.setEnabled(!RemediationPlanner.plan(findings).isEmpty());
+        String details = scanReport.details();
+        String informational = scanReport.informationalDetails();
+        lastReport = UiText.limitForSharing(
+                buildShareReport(scanReport, status, risk, details, informational),
+                buildShareReport(scanReport, status, risk, details, ""));
+        report.setText(technicalText(scanReport, timings, informational));
+        showTechnicalDetails(false);
+        results.show(scanReport);
+        resultSection.setVisibility(View.VISIBLE);
+        coverageHint.setText("A pontuação é heurística: um achado não prova invasão ou malware.");
+    }
+
+    private static String nextStep(ScanFinding.Level highest) {
+        switch (highest) {
+            case CRITICAL:
+            case HIGH:
+                return "Revise primeiro os itens críticos e altos da lista abaixo.";
+            case MEDIUM:
+                return "Confira se você reconhece os aplicativos abaixo e se eles precisam dos acessos listados.";
+            default:
+                return "Mantenha o Android e seus aplicativos atualizados e repita a verificação de tempos em tempos.";
+        }
+    }
+
+    private void showTechnicalDetails(boolean visible) {
+        report.setVisibility(visible ? View.VISIBLE : View.GONE);
+        toggleTechnical.setText(visible
+                ? "Ocultar informações técnicas" : "Mostrar informações técnicas");
+    }
+
+    private String technicalText(
+            ScanReport scanReport, ScanTimingTracker timings, String informational) {
+        StringBuilder text = new StringBuilder();
+        text.append("Registros: ").append(scanReport.getFindings().size())
+                .append("\nPontos brutos: ").append(scanReport.getRawPoints());
+        ScanTimingTracker.Entry slowest = timings.slowest();
+        if (slowest != null) {
+            text.append("\nAnálise mais demorada: ").append(slowest.packageName)
+                    .append(", ").append(formatDuration(slowest.durationMillis))
+                    .append(formatStaticTiming(slowest.staticApkTiming));
+        }
+        if (!informational.isEmpty()) text.append("\n\n").append(informational);
+        return text.toString();
     }
 
     private void showRemediationCenter() {
@@ -314,65 +330,85 @@ public class MainActivity extends android.app.Activity {
 
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        container.setPadding(pad, pad / 2, pad, pad / 2);
+        int pad = dp(20);
+        container.setPadding(pad, dp(8), pad, dp(8));
+        container.addView(text(
+                "Cada botão abre a tela oficial do Android. Nada muda sem a sua confirmação.",
+                14, R.color.text_secondary, 0));
 
-        TextView intro = new TextView(this);
-        intro.setText("O DarkShield não altera aplicativos comuns sozinho. Cada ação abre a tela oficial do Android para você confirmar a correção.");
-        intro.setTextSize(13);
-        intro.setTextColor(0xFFB8BECC);
-        intro.setPadding(0, 0, 0, pad / 2);
-        container.addView(intro);
-
+        // Actions arrive ordered by severity; keep the ones of an app together.
+        Map<String, List<RemediationPlanner.Action>> byPackage = new LinkedHashMap<>();
         for (RemediationPlanner.Action action : actions) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(0, pad / 3, 0, pad / 3);
-
-            TextView title = new TextView(this);
-            title.setText(action.title);
-            title.setTextSize(14);
-            title.setTextColor(0xFFFFFFFF);
-            title.setTypeface(null, android.graphics.Typeface.BOLD);
-            row.addView(title);
-
-            TextView reason = new TextView(this);
-            reason.setText(action.reason);
-            reason.setTextSize(12);
-            reason.setTextColor(0xFF8F97A8);
-            row.addView(reason);
-
-            Button open = new Button(this);
-            open.setText("ABRIR CORREÇÃO");
-            protectSensitiveAction(open);
-            open.setOnClickListener(v -> openRemediation(action));
-            row.addView(open);
-
-            if (action.uninstallCandidate) {
-                Button uninstall = new Button(this);
-                uninstall.setText("DESINSTALAR COM CONFIRMAÇÃO");
-                protectSensitiveAction(uninstall);
-                uninstall.setOnClickListener(v ->
-                        requestPackageUninstall(action.packageName));
-                row.addView(uninstall);
-            }
-
-            container.addView(row);
+            byPackage.computeIfAbsent(action.packageName, key -> new ArrayList<>()).add(action);
+        }
+        for (Map.Entry<String, List<RemediationPlanner.Action>> entry : byPackage.entrySet()) {
+            container.addView(remediationCard(entry.getKey(), entry.getValue()));
         }
 
         ScrollView dialogScroll = new ScrollView(this);
-        dialogScroll.setFillViewport(true);
         dialogScroll.addView(container);
 
         android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
-                .setTitle("Central de correções seguras")
+                .setTitle("Central de correções")
                 .setView(dialogScroll)
-                .setPositiveButton("FECHAR", null)
+                .setPositiveButton("Fechar", null)
                 .create();
         setOverlayProtection(true);
         dialog.setOnDismissListener(ignored -> setOverlayProtection(false));
         dialog.show();
         protectSensitiveAction(dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE));
+    }
+
+    private View remediationCard(String packageName, List<RemediationPlanner.Action> actions) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(0, dp(20), 0, 0);
+
+        String label = results.appLabel(packageName);
+        card.addView(text(label, 16, R.color.text_primary, 0));
+        if (!label.equals(packageName)) {
+            card.addView(text(packageName, 12, R.color.text_muted, 0));
+        }
+
+        boolean uninstallCandidate = false;
+        for (RemediationPlanner.Action action : actions) {
+            uninstallCandidate |= action.uninstallCandidate;
+            card.addView(text(action.reason, 13, R.color.text_secondary, 10));
+            card.addView(remediationButton(action.shortTitle(), v -> openRemediation(action)));
+        }
+        // Android refuses to uninstall system apps, so do not offer it for them.
+        if (uninstallCandidate && !results.isSystemApp(packageName)) {
+            Button uninstall = remediationButton("Desinstalar aplicativo",
+                    v -> requestPackageUninstall(packageName));
+            uninstall.setTextColor(getColor(R.color.severity_critical));
+            card.addView(uninstall);
+        }
+        return card;
+    }
+
+    private Button remediationButton(String label, View.OnClickListener listener) {
+        Button button = new Button(this, null, 0, R.style.Button_Secondary);
+        button.setText(label);
+        protectSensitiveAction(button);
+        button.setOnClickListener(listener);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(8);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private TextView text(String value, int sizeSp, int colorResource, int topPaddingDp) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(sizeSp);
+        view.setTextColor(getColor(colorResource));
+        view.setPadding(0, dp(topPaddingDp), 0, 0);
+        return view;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     private void protectSensitiveAction(View view) {
@@ -414,7 +450,6 @@ public class MainActivity extends android.app.Activity {
         try {
             Intent uninstall = new Intent(
                     Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:" + packageName));
-            uninstall.putExtra(Intent.EXTRA_RETURN_RESULT, true);
             startActivity(uninstall);
         } catch (Exception first) {
             try {
@@ -492,13 +527,15 @@ public class MainActivity extends android.app.Activity {
             long timestamp = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .getLong(KEY_LAST_SCAN_MILLIS, 0L);
             if (timestamp <= 0L) return;
-            String formatted = new SimpleDateFormat("dd/MM/yyyy • HH:mm", Locale.getDefault())
-                    .format(new Date(timestamp));
-            lastScan.setText("Última verificação salva: " + formatted);
-            nextAction.setText("Próximo passo: execute uma nova verificação para atualizar o estado do dispositivo.");
+            lastScan.setText("Última verificação: " + formatTimestamp(timestamp));
         } catch (Exception ignored) {
             // Não bloquear a tela inicial por falha de leitura das preferências.
         }
+    }
+
+    private static String formatTimestamp(long timestamp) {
+        return new SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", Locale.getDefault())
+                .format(new Date(timestamp));
     }
 
     private String formatDuration(long durationMillis) {
@@ -506,99 +543,30 @@ public class MainActivity extends android.app.Activity {
         return String.format(Locale.getDefault(), "%.1f s", durationMillis / 1000.0);
     }
 
-    private void updateSeverityAccessibility(TextView view, String severity, int count) {
-        view.setContentDescription("Quantidade de achados " + severity + ": " + count);
-    }
-
-    private void addPackageLinks(
-            SpannableStringBuilder builder, int packageStart, ScanReport scanReport) {
-        int sectionEnd = builder.length();
-        String rendered = builder.toString();
-        for (ScanReport.PackageSummary item : scanReport.packageSummaries()) {
-            if (item.packageName == null || item.packageName.trim().isEmpty()) continue;
-            String token = "• " + item.packageName + " •";
-            int tokenStart = rendered.indexOf(token, packageStart);
-            if (tokenStart < 0 || tokenStart >= sectionEnd) continue;
-            int from = tokenStart + 2;
-            int to = from + item.packageName.length();
-            final String packageName = item.packageName;
-            builder.setSpan(new ClickableSpan() {
-                @Override public void onClick(View widget) {
-                    try {
-                        widget.getContext().startActivity(new Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:" + packageName)));
-                    } catch (Exception ignored) {
-                        Toast.makeText(widget.getContext(),
-                                "Não foi possível abrir os detalhes deste aplicativo.",
-                                Toast.LENGTH_SHORT).show();
-                    }
-                }
-            }, from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-    }
-
-    private String formatStaticTiming(com.darkshield.security.analysis.StaticApkAnalyzer.TimingSnapshot timing) {
+    private String formatStaticTiming(StaticApkAnalyzer.TimingSnapshot timing) {
         if (timing == null) return "";
-        if (timing.cacheHit) return " Cache APK reutilizado.";
+        if (timing.cacheHit) return " (cache reutilizado)";
         return " (ZIP: " + formatDuration(timing.zipMillis)
                 + "; SHA-256: " + formatDuration(timing.hashMillis)
-                + "; amostra: " + timing.contentBytesScanned + " B).";
+                + "; amostra: " + timing.contentBytesScanned + " B)";
     }
 
-    private void finishScanError(Exception e, long durationMillis) {
+    private void finishScanError(Throwable error, long durationMillis) {
         if (isFinishing() || isDestroyed()) return;
+        leaveScanningState(cancelRequested ? "Verificar novamente" : "Tentar novamente");
+        scanProgress.showIdle();
+        lastScan.setText("Interrompida após " + formatDuration(durationMillis));
         if (cancelRequested) {
-            progressHandler.removeCallbacks(phaseTicker);
-            progressContainer.setVisibility(View.GONE);
-            cancelScan.setVisibility(View.GONE);
-            cancelScan.setEnabled(false);
-            cancelScan.setText("CANCELAR VERIFICAÇÃO");
-            scan.setText("VERIFICAR NOVAMENTE");
-            scan.setEnabled(true);
-            share.setEnabled(false);
-            copy.setEnabled(false);
-            remediation.setEnabled(false);
-            score.setText("VERIFICAÇÃO CANCELADA");
-            lastScan.setText("Verificação cancelada • duração: " + formatDuration(durationMillis));
-            nextAction.setText("Próximo passo: execute uma nova verificação quando quiser.");
-            summary.setText("A verificação foi interrompida pelo usuário. Nenhum resultado parcial foi apresentado como diagnóstico.");
-            report.setText("A verificação foi cancelada antes da conclusão.");
             cancelRequested = false;
+            score.setText("Verificação cancelada");
+            summary.setText("Nenhum resultado parcial foi mantido.");
             return;
         }
-        progressContainer.setVisibility(View.GONE);
-        scanProgress.setPercent(0);
-        scanProgressStage.setText("Preparando inventário…");
-        scan.setText("TENTAR NOVAMENTE");
-        scan.setEnabled(true);
-        share.setEnabled(false);
-        copy.setEnabled(false);
-        remediation.setEnabled(false);
-        lastReport = "";
-        lastScanReport = null;
-        countCritical.setText("CRÍTICO\n0");
-        countHigh.setText("ALTO\n0");
-        countMedium.setText("MÉDIO\n0");
-        countLow.setText("BAIXO\n0");
-        updateSeverityAccessibility(countCritical, "crítico", 0);
-        updateSeverityAccessibility(countHigh, "alto", 0);
-        updateSeverityAccessibility(countMedium, "médio", 0);
-        updateSeverityAccessibility(countLow, "baixo", 0);
-        coverageHint.setText("Cobertura desta verificação: indisponível porque a análise não foi concluída.");
-        score.setText("VERIFICAÇÃO NÃO CONCLUÍDA");
-        lastScan.setText("Última verificação: falhou • duração: " + formatDuration(durationMillis));
-        nextAction.setText("Próximo passo: tente a verificação novamente. O erro, por si só, não indica comprometimento.");
-        summary.setText(
-                "A verificação não foi concluída. Nenhum resultado desta tentativa deve ser interpretado como avaliação do dispositivo."
-        );
-        String message = e.getMessage();
-        report.setText(
-                message == null || message.trim().isEmpty()
-                        ? "Erro inesperado durante a verificação."
-                        : "Erro durante a verificação:\n" + message
-        );
-        Toast.makeText(this, "A verificação não foi concluída.", Toast.LENGTH_SHORT).show();
+        android.util.Log.e("DarkShield", "Falha na verificação", error);
+        score.setText("Verificação não concluída");
+        String message = error.getMessage();
+        summary.setText("Tente novamente. O erro, por si só, não indica comprometimento."
+                + (message == null || message.trim().isEmpty() ? "" : "\n" + message));
     }
 
     private String renderReportDetails(String details, String informational) {
@@ -676,7 +644,12 @@ public class MainActivity extends android.app.Activity {
         PersistableBundle extras = new PersistableBundle();
         extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
         clipData.getDescription().setExtras(extras);
-        clipboard.setPrimaryClip(clipData);
+        try {
+            clipboard.setPrimaryClip(clipData);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "Não foi possível copiar o relatório.", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
             Toast.makeText(this, "Relatório copiado.", Toast.LENGTH_SHORT).show();
         }

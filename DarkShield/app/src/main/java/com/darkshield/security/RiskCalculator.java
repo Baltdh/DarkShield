@@ -33,7 +33,27 @@ public final class RiskCalculator {
 
         for (int value : packagePoints.values()) points += value;
         points += globalPoints;
-        return (int) Math.min(100L, points * 3L);
+        return limitBySeverity((int) Math.min(100L, points * 3L), findings);
+    }
+
+    /**
+     * Keeps the score consistent with the severity. Without these limits, many
+     * harmless apps with one minor signal each would add up to 100 on any phone.
+     */
+    private static int limitBySeverity(int score, List<ScanFinding> findings) {
+        ScanFinding.Level highest = ScanFinding.Level.INFO;
+        for (ScanFinding finding : findings) {
+            if (finding != null && finding.level != null && finding.level.compareTo(highest) > 0) {
+                highest = finding.level;
+            }
+        }
+        switch (highest) {
+            case CRITICAL: return Math.max(90, score);
+            case HIGH: return Math.min(89, score);
+            case MEDIUM: return Math.min(60, score);
+            case LOW: return Math.min(25, score);
+            default: return score;
+        }
     }
 
     public static int scoreForDisplay(List<ScanFinding> findings) {

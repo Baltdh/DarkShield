@@ -93,7 +93,7 @@ public final class ScanReport {
         for (int i = 0; i < shown; i++) {
             if (i > 0) out.append("\n");
             PackageSummary summary = summaries.get(i);
-            out.append(summary.level)
+            out.append(summary.level.label)
                     .append(" • ")
                     .append(summary.packageName)
                     .append(" • ")
@@ -159,7 +159,70 @@ public final class ScanReport {
         return out.toString();
     }
 
+    /** Highest severity present in the report; INFO when nothing requires review. */
+    public ScanFinding.Level highestLevel() {
+        ScanFinding.Level highest = ScanFinding.Level.INFO;
+        for (ScanFinding finding : findings) {
+            if (finding != null && finding.level != null
+                    && finding.level.ordinal() > highest.ordinal()) {
+                highest = finding.level;
+            }
+        }
+        return highest;
+    }
+
+    /**
+     * Groups the findings that require review for display: device-wide findings
+     * first, then one group per package following {@link #packageSummaries()}.
+     *
+     * @param only restricts the result to one severity, or null for all of them
+     */
+    public List<Group> groups(ScanFinding.Level only) {
+        java.util.Map<String, List<ScanFinding>> byPackage = new java.util.LinkedHashMap<>();
+        byPackage.put(null, new ArrayList<>());
+        for (PackageSummary summary : packageSummaries()) {
+            byPackage.put(summary.packageName, new ArrayList<>());
+        }
+        for (ScanFinding finding : reviewFindings()) {
+            if (only != null && finding.level != only) continue;
+            boolean device = finding.packageName == null || finding.packageName.trim().isEmpty();
+            byPackage.get(device ? null : finding.packageName).add(finding);
+        }
+        List<Group> result = new ArrayList<>();
+        for (java.util.Map.Entry<String, List<ScanFinding>> entry : byPackage.entrySet()) {
+            if (!entry.getValue().isEmpty()) {
+                result.add(new Group(entry.getKey(), entry.getValue()));
+            }
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    /** Findings of one package, or of the device itself when packageName is null. */
+    public static final class Group {
+        public final String packageName;
+        public final List<ScanFinding> findings;
+
+        private Group(String packageName, List<ScanFinding> findings) {
+            this.packageName = packageName;
+            this.findings = Collections.unmodifiableList(findings);
+        }
+
+        /** Findings are ordered by severity, so the first one is the highest. */
+        public ScanFinding.Level level() {
+            return findings.get(0).level;
+        }
+    }
+
     public String details() {
+        StringBuilder out = new StringBuilder();
+        for (ScanFinding finding : reviewFindings()) {
+            if (out.length() > 0) out.append("\n\n");
+            out.append(finding.line());
+        }
+        return out.toString();
+    }
+
+    private List<ScanFinding> reviewFindings() {
         List<ScanFinding> review = new ArrayList<>();
         for (ScanFinding finding : findings) {
             if (finding != null && finding.level != null
@@ -203,12 +266,7 @@ public final class ScanReport {
             return actionOrder != 0 ? actionOrder : leftAction.compareTo(rightAction);
         });
 
-        StringBuilder out = new StringBuilder();
-        for (ScanFinding finding : review) {
-            if (out.length() > 0) out.append("\n\n");
-            out.append(finding.line());
-        }
-        return out.toString();
+        return review;
     }
 
     public static final class PackageSummary {

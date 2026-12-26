@@ -62,7 +62,8 @@ public final class ThreatCorrelationEngine {
             if (t.contains("acesso remoto")) remote.put(p, true);
             if (t.contains("serviço de acessibilidade ativo")) accessibility.put(p, true);
             if (t.contains("serviço de acessibilidade declarado")) accessibilityDeclared.put(p, true);
-            if (t.contains("sobreposição")) overlay.put(p, true);
+            // A declared-but-not-granted overlay is INFO and must not raise a correlation.
+            if (f.level != ScanFinding.Level.INFO && t.contains("sobreposição")) overlay.put(p, true);
             if (t.contains("administrador do dispositivo")) admin.put(p, true);
             if (t.contains("acesso a notificações ativo")) notification.put(p, true);
             if (t.contains("inicialização automática declarada")) boot.put(p, true);

@@ -18,6 +18,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 public final class StaticApkAnalyzer {
+    /** Title of the finding whose detail is the SHA-256 of the analyzed APK. */
+    public static final String HASH_TITLE = "SHA-256 do APK";
+
     private static final int MAX_ENTRIES = 10000;
     private static final long MAX_APK_BYTES = 200L * 1024L * 1024L;
     private static final int MAX_SUSPICIOUS_NAMES = 50;
@@ -154,8 +157,9 @@ public final class StaticApkAnalyzer {
                     }
                 }
 
-                boolean executablePayload = isExecutablePayload(zip, entry, lower);
-                if (executablePayload && contentScanned < MAX_TOTAL_CONTENT_SCAN_BYTES) {
+                // Check the budget first: reading the signature opens the entry.
+                if (contentScanned < MAX_TOTAL_CONTENT_SCAN_BYTES
+                        && isExecutablePayload(zip, entry, lower)) {
                     int budget = (int) Math.min(
                             MAX_ENTRY_CONTENT_SCAN_BYTES,
                             MAX_TOTAL_CONTENT_SCAN_BYTES - contentScanned);
@@ -327,7 +331,7 @@ public final class StaticApkAnalyzer {
         if (hash != null) {
             out.add(new ScanFinding(
                     ScanFinding.Level.INFO,
-                    "SHA-256 do APK",
+                    HASH_TITLE,
                     hash,
                     packageName, 0, null));
         }
@@ -338,6 +342,11 @@ public final class StaticApkAnalyzer {
 
     public static TimingSnapshot getLastTiming() {
         return LAST_TIMING.get();
+    }
+
+    /** Forgets the previous package's timing so it is never attributed to another one. */
+    public static void clearLastTiming() {
+        LAST_TIMING.remove();
     }
 
     private static long elapsedMillis(long startedAt) {
@@ -479,7 +488,7 @@ public final class StaticApkAnalyzer {
         String text = new String(prefix, StandardCharsets.ISO_8859_1)
                 .toLowerCase(Locale.ROOT);
         for (String marker : SUSPICIOUS_MARKERS) {
-            if (text.contains(marker)) {
+            if (containsMarker(text, marker)) {
                 addCappedMarker(
                         hits, entryName + ":" + marker, MAX_SUSPICIOUS_CONTENT_HITS);
             }
@@ -559,9 +568,26 @@ public final class StaticApkAnalyzer {
                 && magic[3] == 'F';
     }
 
+    /**
+     * Short markers also occur inside ordinary words: practically every app
+     * contains "friday" (calendar APIs), which must not count as "frida".
+     */
+    static boolean containsMarker(String text, String marker) {
+        int from = text.indexOf(marker);
+        while (from >= 0) {
+            int end = from + marker.length();
+            char next = end < text.length() ? text.charAt(end) : ' ';
+            boolean insideWord = "frida".equals(marker) && next == 'y'
+                    || "riru".equals(marker) && next >= 'a' && next <= 'z';
+            if (!insideWord) return true;
+            from = text.indexOf(marker, from + 1);
+        }
+        return false;
+    }
+
     private static boolean containsSuspiciousMarker(String name) {
         for (String marker : SUSPICIOUS_MARKERS) {
-            if (name.contains(marker)) return true;
+            if (containsMarker(name, marker)) return true;
         }
         return false;
     }

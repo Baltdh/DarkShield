@@ -441,4 +441,10 @@ public class ThreatCorrelationEngineTest {
         assertEquals("Correlação de acesso remoto e administrador", out.get(0).title);
     }
 
+    @Test public void overlayThatWasOnlyDeclaredDoesNotCorrelate() {
+        List<ScanFinding> out = ThreatCorrelationEngine.correlate(Arrays.asList(
+                f("Serviço de acessibilidade ativo", ScanFinding.Level.HIGH),
+                f("Sobreposição declarada", ScanFinding.Level.INFO)));
+        assertTrue(out.isEmpty());
+    }
 }

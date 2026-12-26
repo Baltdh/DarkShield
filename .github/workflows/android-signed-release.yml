@@ -63,6 +63,15 @@ jobs:
             gradle --no-daemon --stacktrace assembleRelease
           fi
 
+      - name: Read app version
+        id: version
+        working-directory: DarkShield
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -nE "s/.*versionName[[:space:]]+'([^']+)'.*/\1/p" app/build.gradle | head -n 1)"
+          test -n "$VERSION"
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Verify signed APK and generate release metadata
         working-directory: DarkShield
         run: |
@@ -90,7 +99,7 @@ jobs:
           } > release-metadata.txt
           mkdir -p release
           cp "$APK" release/DarkShield.apk
-          cp "$APK.sha256" release/DarkShield.apk.sha256
+          (cd release && sha256sum DarkShield.apk > DarkShield.apk.sha256)
           cp release-metadata.txt release/release-metadata.txt
           ls -lh release/DarkShield.apk release/DarkShield.apk.sha256 release/release-metadata.txt
 
@@ -109,12 +118,12 @@ jobs:
         if: ${{ inputs.publish_release }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.7.0
-          name: DarkShield v0.7.0
+          tag_name: v${{ steps.version.outputs.name }}
+          name: DarkShield v${{ steps.version.outputs.name }}
           prerelease: false
           make_latest: true
           body: |
-            DarkShield v0.7.0 — APK assinado e validado automaticamente pelo GitHub Actions.
+            DarkShield v${{ steps.version.outputs.name }} — APK assinado e validado automaticamente pelo GitHub Actions.
             
             **Instalação:** baixe `DarkShield.apk` no Android e abra o arquivo.
             O SHA-256 e os metadados de assinatura acompanham o APK para verificação.

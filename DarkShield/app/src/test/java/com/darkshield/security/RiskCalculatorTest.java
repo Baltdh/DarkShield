@@ -21,17 +21,17 @@ public class RiskCalculatorTest {
         assertEquals("SEM INDICADORES FORTES", RiskCalculator.status(Collections.emptyList()));
     }
 
-    @Test public void scoreIsNormalizedTo100() {
+    @Test public void scoreIsBounded() {
         assertEquals(30, RiskCalculator.score(Arrays.asList(
                 finding(ScanFinding.Level.MEDIUM, 10))));
-        assertEquals(100, RiskCalculator.score(Arrays.asList(
+        assertEquals(89, RiskCalculator.score(Arrays.asList(
                 finding(ScanFinding.Level.HIGH, 50, "com.example.one"),
                 finding(ScanFinding.Level.HIGH, 50, "com.example.two"),
                 finding(ScanFinding.Level.HIGH, 50, "com.example.three"))));
     }
 
     @Test public void scoreDoesNotOverflowBeforeCap() {
-        assertEquals(100, RiskCalculator.score(Arrays.asList(
+        assertEquals(89, RiskCalculator.score(Arrays.asList(
                 finding(ScanFinding.Level.HIGH, Integer.MAX_VALUE, "com.example.one"),
                 finding(ScanFinding.Level.HIGH, Integer.MAX_VALUE, "com.example.two"),
                 finding(ScanFinding.Level.HIGH, Integer.MAX_VALUE, "com.example.three")
@@ -45,7 +45,7 @@ public class RiskCalculatorTest {
         ScanFinding second = new ScanFinding(
                 ScanFinding.Level.HIGH, "global-two", "detail",
                 null, Integer.MAX_VALUE, null);
-        assertEquals(100, RiskCalculator.score(Arrays.asList(first, second)));
+        assertEquals(89, RiskCalculator.score(Arrays.asList(first, second)));
     }
 
     @Test public void negativeAndNullFindingsDoNotAddRisk() {
@@ -149,5 +149,18 @@ public class RiskCalculatorTest {
         assertEquals(60, RiskCalculator.score(Arrays.asList(
                 finding(ScanFinding.Level.MEDIUM, 10, " "),
                 finding(ScanFinding.Level.MEDIUM, 10, "	"))));
+    }
+
+    @Test public void manyMinorSignalsNeverLookLikeHighRisk() {
+        ScanFinding[] findings = new ScanFinding[100];
+        for (int i = 0; i < findings.length; i++) {
+            findings[i] = finding(ScanFinding.Level.LOW, 2, "com.example.app" + i);
+        }
+        assertEquals(25, RiskCalculator.score(Arrays.asList(findings)));
+    }
+
+    @Test public void oneCriticalFindingAlwaysScoresHigh() {
+        assertEquals(90, RiskCalculator.score(Arrays.asList(
+                finding(ScanFinding.Level.CRITICAL, 1))));
     }
 }

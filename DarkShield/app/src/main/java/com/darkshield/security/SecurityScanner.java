@@ -20,18 +20,23 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.accessibility.AccessibilityManager;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 import com.darkshield.security.analysis.StaticApkAnalyzer;
+import com.darkshield.security.analysis.ThreatDatabase;
 import com.darkshield.security.analysis.ThreatCorrelationEngine;
 import com.darkshield.security.analysis.PackageIdentityBaseline;
 
 public final class SecurityScanner {
     private static final String[] SENSITIVE_PERMISSIONS = {
         "android.permission.READ_SMS","android.permission.RECEIVE_SMS","android.permission.SEND_SMS",
-        "android.permission.READ_CALL_LOG","android.permission.WRITE_CALL_LOG","android.permission.CALL_LOG",
+        "android.permission.READ_CALL_LOG","android.permission.WRITE_CALL_LOG",
         "android.permission.RECORD_AUDIO","android.permission.CAMERA","android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_COARSE_LOCATION","android.permission.READ_CONTACTS","android.permission.WRITE_CONTACTS",
         "android.permission.SYSTEM_ALERT_WINDOW","android.permission.REQUEST_INSTALL_PACKAGES",
@@ -46,6 +51,7 @@ public final class SecurityScanner {
     private final Context c;
     private final PackageManager pm;
     private final AppOpsManager appOps;
+    private ThreatDatabase threatDatabase;
     private final Map<String, ApplicationInfo> appInfoCache = new HashMap<>();
 
     public SecurityScanner(Context c) {
@@ -74,6 +80,26 @@ public final class SecurityScanner {
                                         StaticApkAnalyzer.TimingSnapshot timing) {
             onPackageComplete(completed, total, packageName, durationMillis);
         }
+    }
+
+    /** Inspects a single app, including its special access, without the device-wide checks. */
+    public List<ScanFinding> scanPackage(String packageName) {
+        List<ScanFinding> out = new ArrayList<>();
+        try {
+            inspectApp(pm.getPackageInfo(packageName, inventoryFlags()), out);
+        } catch (PackageManager.NameNotFoundException e) {
+            return out;
+        }
+        List<ScanFinding> access = new ArrayList<>();
+        checkAccessibility(access);
+        checkNotificationListeners(access);
+        checkDeviceAdmins(access);
+        checkDefaultInputMethod(access);
+        for (ScanFinding finding : access) {
+            if (packageName.equals(finding.packageName)) out.add(finding);
+        }
+        out.addAll(ThreatCorrelationEngine.correlate(out));
+        return out;
     }
 
     public List<ScanFinding> scan() {
@@ -108,6 +134,10 @@ public final class SecurityScanner {
         out.add(new ScanFinding(
                 ScanFinding.Level.INFO, "Aplicativos analisados",
                 apps.size() + " pacote(s) visíveis para o scanner", null, 0, null));
+        out.add(new ScanFinding(
+                ScanFinding.Level.INFO, "Base de aplicativos espiões",
+                threats().size() + " indicadores conhecidos comparados (fonte: Echap, CC-BY 4.0)",
+                null, 0, null));
         int total = apps.size();
         int completed = 0;
         if (listener != null) {
@@ -127,6 +157,9 @@ public final class SecurityScanner {
             if (listener != null) {
                 listener.onPackageStart(completed, total, p.packageName);
             }
+            // System packages skip the static analysis; do not report the previous
+            // package's timing as theirs.
+            StaticApkAnalyzer.clearLastTiming();
             try {
                 inspectApp(p, out);
             } catch (Exception e) {
@@ -164,7 +197,7 @@ public final class SecurityScanner {
         return out;
     }
 
-    private List<PackageInfo> getApps() {
+    private static int inventoryFlags() {
         int flags = PackageManager.GET_PERMISSIONS
                 | PackageManager.GET_SERVICES
                 | PackageManager.GET_RECEIVERS
@@ -172,14 +205,42 @@ public final class SecurityScanner {
                 | PackageManager.GET_ACTIVITIES;
         if (Build.VERSION.SDK_INT >= 28) flags |= PackageManager.GET_SIGNING_CERTIFICATES;
         else flags |= PackageManager.GET_SIGNATURES;
+        return flags;
+    }
+
+    private List<PackageInfo> getApps() {
+        int flags = inventoryFlags();
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 return pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(flags));
             }
             return pm.getInstalledPackages(flags);
         } catch (Exception e) {
+            // Requesting every component of every package can exceed the binder
+            // limits on devices with many apps. Retry one package at a time.
+            return getAppsIndividually(flags);
+        }
+    }
+
+    private List<PackageInfo> getAppsIndividually(int flags) {
+        List<PackageInfo> basic;
+        try {
+            basic = pm.getInstalledPackages(0);
+        } catch (Exception e) {
             return null;
         }
+        List<PackageInfo> detailed = new ArrayList<>(basic.size());
+        for (PackageInfo item : basic) {
+            if (item == null) continue;
+            try {
+                detailed.add(pm.getPackageInfo(item.packageName, flags));
+            } catch (PackageManager.NameNotFoundException removedMeanwhile) {
+                // The package was uninstalled between the two queries.
+            } catch (Exception e) {
+                detailed.add(item);
+            }
+        }
+        return detailed;
     }
 
     private void inspectApp(PackageInfo p, List<ScanFinding> out) {
@@ -187,6 +248,7 @@ public final class SecurityScanner {
         if (ai == null || c.getPackageName().equals(p.packageName)) return;
 
         appInfoCache.put(p.packageName, ai);
+        checkKnownSpyware(p, out);
         String label = safeLabel(ai);
         String lower = (label + " " + p.packageName).toLowerCase(Locale.ROOT);
         Set<String> ps = new HashSet<>();
@@ -194,18 +256,18 @@ public final class SecurityScanner {
 
         int sensitive = 0;
         for (String permission : SENSITIVE_PERMISSIONS) {
-            if (isPermissionGranted(permission, p.packageName)) sensitive++;
+            if (isPermissionGranted(ps, permission, p.packageName)) sensitive++;
         }
 
         boolean system = isSystemApp(ai);
         boolean remoteMarker = containsRemoteControlMarker(lower);
         boolean debuggable = (ai.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
 
-        if (isPermissionGranted("android.permission.SYSTEM_ALERT_WINDOW", p.packageName)) {
+        if (isPermissionGranted(ps, "android.permission.SYSTEM_ALERT_WINDOW", p.packageName)) {
             out.add(new ScanFinding(
                     ScanFinding.Level.LOW,
                     "Permissão de sobreposição concedida",
-                    label, p.packageName, 2,
+                    label + " pode exibir janelas sobre outros aplicativos", p.packageName, 2,
                     "Revisar em Configurações > Apps > Acesso especial"));
         } else if (ps.contains("android.permission.SYSTEM_ALERT_WINDOW")) {
             out.add(new ScanFinding(
@@ -250,34 +312,34 @@ public final class SecurityScanner {
         }
 
         int mediaCount = 0;
-        if (isPermissionGranted("android.permission.RECORD_AUDIO", p.packageName)) mediaCount++;
-        if (isPermissionGranted("android.permission.CAMERA", p.packageName)) mediaCount++;
+        if (isPermissionGranted(ps, "android.permission.RECORD_AUDIO", p.packageName)) mediaCount++;
+        if (isPermissionGranted(ps, "android.permission.CAMERA", p.packageName)) mediaCount++;
         if (mediaCount > 0) {
             out.add(new ScanFinding(
                     ScanFinding.Level.LOW, "Acesso a microfone/câmera",
-                    label + " solicita " + mediaCount + " recurso(s) de áudio/vídeo",
+                    label + " possui acesso a " + mediaCount + " recurso(s) de áudio/vídeo",
                     p.packageName, 1, "Confirme se essa função é necessária"));
         }
 
-        if (isPermissionGranted("android.permission.READ_SMS", p.packageName)
-                || isPermissionGranted("android.permission.RECEIVE_SMS", p.packageName)
-                || isPermissionGranted("android.permission.SEND_SMS", p.packageName)) {
+        if (isPermissionGranted(ps, "android.permission.READ_SMS", p.packageName)
+                || isPermissionGranted(ps, "android.permission.RECEIVE_SMS", p.packageName)
+                || isPermissionGranted(ps, "android.permission.SEND_SMS", p.packageName)) {
             out.add(new ScanFinding(
                     ScanFinding.Level.MEDIUM, "Acesso a SMS",
                     "O aplicativo possui acesso operacional a mensagens SMS",
                     p.packageName, 4, "Revisar a permissão e a finalidade do aplicativo"));
         }
 
-        if (isPermissionGranted("android.permission.READ_CALL_LOG", p.packageName)
-                || isPermissionGranted("android.permission.WRITE_CALL_LOG", p.packageName)) {
+        if (isPermissionGranted(ps, "android.permission.READ_CALL_LOG", p.packageName)
+                || isPermissionGranted(ps, "android.permission.WRITE_CALL_LOG", p.packageName)) {
             out.add(new ScanFinding(
                     ScanFinding.Level.MEDIUM, "Acesso ao histórico de chamadas",
                     "O aplicativo possui acesso operacional ao registro de chamadas",
                     p.packageName, 4, "Revise a permissão caso a função não exija chamadas"));
         }
 
-        boolean contacts = isPermissionGranted("android.permission.READ_CONTACTS", p.packageName)
-                || isPermissionGranted("android.permission.WRITE_CONTACTS", p.packageName);
+        boolean contacts = isPermissionGranted(ps, "android.permission.READ_CONTACTS", p.packageName)
+                || isPermissionGranted(ps, "android.permission.WRITE_CONTACTS", p.packageName);
         if (contacts) {
             out.add(new ScanFinding(
                     ScanFinding.Level.INFO, "Acesso a contatos",
@@ -286,8 +348,8 @@ public final class SecurityScanner {
                     "Confirme se a função do aplicativo realmente precisa dos seus contatos"));
         }
 
-        boolean location = isPermissionGranted("android.permission.ACCESS_FINE_LOCATION", p.packageName)
-                || isPermissionGranted("android.permission.ACCESS_COARSE_LOCATION", p.packageName);
+        boolean location = isPermissionGranted(ps, "android.permission.ACCESS_FINE_LOCATION", p.packageName)
+                || isPermissionGranted(ps, "android.permission.ACCESS_COARSE_LOCATION", p.packageName);
         if (location) {
             out.add(new ScanFinding(
                     ScanFinding.Level.INFO, "Acesso à localização",
@@ -296,7 +358,7 @@ public final class SecurityScanner {
                     "Revise a permissão e prefira localização aproximada quando suficiente"));
         }
 
-        if (isPermissionGranted("android.permission.READ_PHONE_STATE", p.packageName)) {
+        if (isPermissionGranted(ps, "android.permission.READ_PHONE_STATE", p.packageName)) {
             out.add(new ScanFinding(
                     ScanFinding.Level.INFO, "Acesso ao estado do telefone",
                     "O aplicativo possui acesso operacional a informações do estado da telefonia",
@@ -304,7 +366,7 @@ public final class SecurityScanner {
                     "Confirme se essa permissão é necessária para a função esperada"));
         }
 
-        if (isPermissionGranted("android.permission.PACKAGE_USAGE_STATS", p.packageName)) {
+        if (isPermissionGranted(ps, "android.permission.PACKAGE_USAGE_STATS", p.packageName)) {
             out.add(new ScanFinding(
                     ScanFinding.Level.MEDIUM, "Acesso aos dados de uso",
                     "O aplicativo possui acesso operacional às estatísticas de uso de outros aplicativos e do dispositivo",
@@ -319,7 +381,7 @@ public final class SecurityScanner {
                     exempt ? "Exceção de otimização de bateria ativa"
                            : "Exceção de otimização de bateria declarada",
                     exempt
-                            ? "O aplicativo pode pedir para permanecer fora das otimizações de bateria do Android"
+                            ? "O aplicativo está fora das otimizações de bateria do Android e pode permanecer ativo em segundo plano"
                             : "O aplicativo declara a capacidade de solicitar uma exceção de otimização de bateria, mas ela não foi identificada como ativa",
                     p.packageName, exempt ? 3 : 0,
                     exempt
@@ -327,7 +389,7 @@ public final class SecurityScanner {
                             : null));
         }
 
-        if (isPermissionGranted("android.permission.REQUEST_INSTALL_PACKAGES", p.packageName)) {
+        if (isPermissionGranted(ps, "android.permission.REQUEST_INSTALL_PACKAGES", p.packageName)) {
             out.add(new ScanFinding(
                     ScanFinding.Level.MEDIUM, "Pode solicitar instalação de APKs",
                     "O aplicativo tem acesso operacional à capacidade de solicitar instalações",
@@ -356,7 +418,7 @@ public final class SecurityScanner {
 
         if (remoteMarker) {
             boolean corroborated = sensitive >= 2
-                    || isPermissionGranted("android.permission.SYSTEM_ALERT_WINDOW", p.packageName)
+                    || isPermissionGranted(ps, "android.permission.SYSTEM_ALERT_WINDOW", p.packageName)
                     || hasAccessibilityService(p);
             out.add(new ScanFinding(
                     corroborated ? ScanFinding.Level.MEDIUM : ScanFinding.Level.LOW,
@@ -447,8 +509,80 @@ public final class SecurityScanner {
         }
 
         if (!system && ai.sourceDir != null && !ai.sourceDir.isEmpty()) {
-            out.addAll(StaticApkAnalyzer.analyze(ai.sourceDir, p.packageName));
+            List<ScanFinding> apkFindings = StaticApkAnalyzer.analyze(ai.sourceDir, p.packageName);
+            out.addAll(apkFindings);
+            checkKnownSpywareApk(p.packageName, apkFindings, out);
         }
+    }
+
+    private ThreatDatabase threats() {
+        if (threatDatabase == null) {
+            try (Reader reader = new InputStreamReader(
+                    c.getAssets().open("stalkerware.tsv"), StandardCharsets.UTF_8)) {
+                threatDatabase = ThreatDatabase.parse(reader);
+            } catch (IOException e) {
+                throw new IllegalStateException("A base de ameaças do aplicativo está ilegível.", e);
+            }
+        }
+        return threatDatabase;
+    }
+
+    private void checkKnownSpyware(PackageInfo p, List<ScanFinding> out) {
+        ThreatDatabase.Match match =
+                threats().matchIdentity(p.packageName, certificatesSha1(p));
+        if (match != null) out.add(knownSpywareFinding(match, p.packageName));
+    }
+
+    private void checkKnownSpywareApk(
+            String packageName, List<ScanFinding> apkFindings, List<ScanFinding> out) {
+        for (ScanFinding finding : apkFindings) {
+            if (!StaticApkAnalyzer.HASH_TITLE.equals(finding.title)) continue;
+            ThreatDatabase.Match match = threats().matchApk(finding.detail);
+            if (match != null) out.add(knownSpywareFinding(match, packageName));
+        }
+    }
+
+    static ScanFinding knownSpywareFinding(ThreatDatabase.Match match, String packageName) {
+        if (!match.stalkerware) {
+            return new ScanFinding(
+                    ScanFinding.Level.MEDIUM, "Aplicativo de monitoramento conhecido",
+                    "Corresponde a " + match.name + ", um aplicativo de controle parental ou"
+                            + " monitoramento que acompanha o uso do aparelho.",
+                    packageName, 6,
+                    "Confirme se você sabe que ele está instalado e concorda com o monitoramento");
+        }
+        boolean byName = match.evidence == ThreatDatabase.Evidence.PACKAGE;
+        String evidence = byName ? "O nome do pacote é igual ao de "
+                : match.evidence == ThreatDatabase.Evidence.CERTIFICATE
+                        ? "O aplicativo foi assinado com o certificado de "
+                        : "O arquivo do aplicativo é idêntico a uma amostra de ";
+        return new ScanFinding(
+                byName ? ScanFinding.Level.HIGH : ScanFinding.Level.CRITICAL,
+                byName ? "Possível aplicativo espião conhecido" : "Aplicativo espião conhecido",
+                evidence + match.name
+                        + ", catalogado como aplicativo de espionagem pela organização Echap.",
+                packageName, byName ? 12 : 15,
+                "Remover o aplicativo pode avisar quem o instalou. Se você suspeita de alguém"
+                        + " próximo, procure ajuda antes, usando outro aparelho; no Brasil, o Ligue 180"
+                        + " orienta mulheres em situação de violência");
+    }
+
+    /** SHA-1 of the current and past signing certificates, as published in threat lists. */
+    private List<String> certificatesSha1(PackageInfo p) {
+        android.content.pm.Signature[] signatures = p.signatures;
+        if (Build.VERSION.SDK_INT >= 28) {
+            if (p.signingInfo == null) return Collections.emptyList();
+            signatures = p.signingInfo.hasMultipleSigners()
+                    ? p.signingInfo.getApkContentsSigners()
+                    : p.signingInfo.getSigningCertificateHistory();
+        }
+        if (signatures == null) return Collections.emptyList();
+        List<String> result = new ArrayList<>();
+        for (android.content.pm.Signature signature : signatures) {
+            String hash = signature == null ? null : digest("SHA-1", signature.toByteArray());
+            if (hash != null) result.add(hash);
+        }
+        return result;
     }
 
     static String defaultInputMethodPackage(String setting) {
@@ -633,7 +767,7 @@ public final class SecurityScanner {
             boolean vpn = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
             out.add(new ScanFinding(
                     vpn ? ScanFinding.Level.MEDIUM : ScanFinding.Level.INFO,
-                    "VPN ativa",
+                    vpn ? "VPN ativa" : "Estado de VPN",
                     vpn ? "A rede ativa usa transporte VPN"
                         : "Nenhuma VPN ativa foi identificada pela rede ativa",
                     null, vpn ? 3 : 0,
@@ -781,8 +915,40 @@ public final class SecurityScanner {
         }
     }
 
-    private boolean isPermissionGranted(String permission, String packageName) {
+    /**
+     * Special-access permissions are controlled by AppOps itself; every other
+     * permission checked here is a runtime permission that must also be granted.
+     */
+    private static final Set<String> APP_OP_PERMISSIONS = new HashSet<>(Arrays.asList(
+            "android.permission.SYSTEM_ALERT_WINDOW",
+            "android.permission.REQUEST_INSTALL_PACKAGES",
+            "android.permission.PACKAGE_USAGE_STATS",
+            "android.permission.WRITE_SETTINGS",
+            "android.permission.MANAGE_EXTERNAL_STORAGE"));
+
+    /** Marker for permissions without an associated AppOps operation. */
+    static final int NO_APP_OP = -1;
+
+    /**
+     * Decides whether a package can really use a permission. AppOps reports
+     * MODE_ALLOWED by default for operations such as camera, microphone and SMS
+     * even when the package never requested the permission, so the mode alone is
+     * never enough evidence of access.
+     */
+    static boolean isAccessEffective(
+            boolean declared, boolean granted, int opMode, boolean appOpPermission) {
+        if (!declared) return false;
+        if (opMode == NO_APP_OP || opMode == AppOpsManager.MODE_DEFAULT) return granted;
+        boolean allowed = opMode == AppOpsManager.MODE_ALLOWED
+                || opMode == AppOpsManager.MODE_FOREGROUND;
+        return appOpPermission ? allowed : allowed && granted;
+    }
+
+    private boolean isPermissionGranted(
+            Set<String> declared, String permission, String packageName) {
+        if (!declared.contains(permission)) return false;
         try {
+            int mode = NO_APP_OP;
             String op = AppOpsManager.permissionToOp(permission);
             if (op != null && appOps != null) {
                 ApplicationInfo ai = appInfoCache.get(packageName);
@@ -790,16 +956,12 @@ public final class SecurityScanner {
                     ai = pm.getApplicationInfo(packageName, 0);
                     appInfoCache.put(packageName, ai);
                 }
-                if (appOps != null) {
-                    int mode = appOps.checkOpNoThrow(op, ai.uid, packageName);
-                    if (mode == AppOpsManager.MODE_ALLOWED) return true;
-                    if (Build.VERSION.SDK_INT >= 29
-                            && mode == AppOpsManager.MODE_FOREGROUND) return true;
-                    if (mode != AppOpsManager.MODE_DEFAULT) return false;
-                }
+                mode = appOps.checkOpNoThrow(op, ai.uid, packageName);
             }
-            return pm.checkPermission(permission, packageName)
+            boolean granted = pm.checkPermission(permission, packageName)
                     == PackageManager.PERMISSION_GRANTED;
+            return isAccessEffective(
+                    true, granted, mode, APP_OP_PERMISSIONS.contains(permission));
         } catch (Exception e) {
             return false;
         }
@@ -870,9 +1032,29 @@ public final class SecurityScanner {
                 null, adb == 1 ? 4 : 0,
                 adb == 1 ? "Desative quando não estiver usando ADB" : null));
 
+        checkPlayProtect(out);
         checkDevicePosture(out);
         checkDefaultInputMethod(out);
         checkDefaultCommunicationApps(out);
+    }
+
+    private void checkPlayProtect(List<ScanFinding> out) {
+        try {
+            // Only an explicit "off" is reported; the setting may be absent or restricted.
+            boolean off = Settings.Global.getInt(
+                            c.getContentResolver(), "package_verifier_user_consent", 0) == -1
+                    || Settings.Global.getInt(
+                            c.getContentResolver(), "package_verifier_enable", 1) == 0;
+            if (off) {
+                out.add(new ScanFinding(
+                        ScanFinding.Level.HIGH, "Play Protect desativado",
+                        "A verificação de aplicativos do Google está desligada. Golpistas costumam pedir isso para instalar aplicativos maliciosos.",
+                        null, 8,
+                        "Ative em Play Store > seu perfil > Play Protect > Configurações"));
+            }
+        } catch (SecurityException ignored) {
+            // Newer Android versions may hide this setting from ordinary apps.
+        }
     }
 
     private void checkDevicePosture(List<ScanFinding> out) {
@@ -1278,9 +1460,13 @@ public final class SecurityScanner {
         }
     }
 
-    private String sha256(byte[] bytes) {
+    private static String sha256(byte[] bytes) {
+        return digest("SHA-256", bytes);
+    }
+
+    private static String digest(String algorithm, byte[] bytes) {
         try {
-            MessageDigest d = MessageDigest.getInstance("SHA-256");
+            MessageDigest d = MessageDigest.getInstance(algorithm);
             byte[] digest = d.digest(bytes);
             StringBuilder sb = new StringBuilder();
             for (byte x : digest) {
