@@ -18,6 +18,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 public final class StaticApkAnalyzer {
+    /** Title of the finding whose detail is the SHA-256 of the analyzed APK. */
+    public static final String HASH_TITLE = "SHA-256 do APK";
+
     private static final int MAX_ENTRIES = 10000;
     private static final long MAX_APK_BYTES = 200L * 1024L * 1024L;
     private static final int MAX_SUSPICIOUS_NAMES = 50;
@@ -328,7 +331,7 @@ public final class StaticApkAnalyzer {
         if (hash != null) {
             out.add(new ScanFinding(
                     ScanFinding.Level.INFO,
-                    "SHA-256 do APK",
+                    HASH_TITLE,
                     hash,
                     packageName, 0, null));
         }

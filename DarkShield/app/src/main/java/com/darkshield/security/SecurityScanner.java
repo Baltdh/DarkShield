@@ -20,11 +20,16 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.accessibility.AccessibilityManager;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 import com.darkshield.security.analysis.StaticApkAnalyzer;
+import com.darkshield.security.analysis.ThreatDatabase;
 import com.darkshield.security.analysis.ThreatCorrelationEngine;
 import com.darkshield.security.analysis.PackageIdentityBaseline;
 
@@ -46,6 +51,7 @@ public final class SecurityScanner {
     private final Context c;
     private final PackageManager pm;
     private final AppOpsManager appOps;
+    private ThreatDatabase threatDatabase;
     private final Map<String, ApplicationInfo> appInfoCache = new HashMap<>();
 
     public SecurityScanner(Context c) {
@@ -74,6 +80,26 @@ public final class SecurityScanner {
                                         StaticApkAnalyzer.TimingSnapshot timing) {
             onPackageComplete(completed, total, packageName, durationMillis);
         }
+    }
+
+    /** Inspects a single app, including its special access, without the device-wide checks. */
+    public List<ScanFinding> scanPackage(String packageName) {
+        List<ScanFinding> out = new ArrayList<>();
+        try {
+            inspectApp(pm.getPackageInfo(packageName, inventoryFlags()), out);
+        } catch (PackageManager.NameNotFoundException e) {
+            return out;
+        }
+        List<ScanFinding> access = new ArrayList<>();
+        checkAccessibility(access);
+        checkNotificationListeners(access);
+        checkDeviceAdmins(access);
+        checkDefaultInputMethod(access);
+        for (ScanFinding finding : access) {
+            if (packageName.equals(finding.packageName)) out.add(finding);
+        }
+        out.addAll(ThreatCorrelationEngine.correlate(out));
+        return out;
     }
 
     public List<ScanFinding> scan() {
@@ -108,6 +134,10 @@ public final class SecurityScanner {
         out.add(new ScanFinding(
                 ScanFinding.Level.INFO, "Aplicativos analisados",
                 apps.size() + " pacote(s) visíveis para o scanner", null, 0, null));
+        out.add(new ScanFinding(
+                ScanFinding.Level.INFO, "Base de aplicativos espiões",
+                threats().size() + " indicadores conhecidos comparados (fonte: Echap, CC-BY 4.0)",
+                null, 0, null));
         int total = apps.size();
         int completed = 0;
         if (listener != null) {
@@ -167,7 +197,7 @@ public final class SecurityScanner {
         return out;
     }
 
-    private List<PackageInfo> getApps() {
+    private static int inventoryFlags() {
         int flags = PackageManager.GET_PERMISSIONS
                 | PackageManager.GET_SERVICES
                 | PackageManager.GET_RECEIVERS
@@ -175,6 +205,11 @@ public final class SecurityScanner {
                 | PackageManager.GET_ACTIVITIES;
         if (Build.VERSION.SDK_INT >= 28) flags |= PackageManager.GET_SIGNING_CERTIFICATES;
         else flags |= PackageManager.GET_SIGNATURES;
+        return flags;
+    }
+
+    private List<PackageInfo> getApps() {
+        int flags = inventoryFlags();
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 return pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(flags));
@@ -213,6 +248,7 @@ public final class SecurityScanner {
         if (ai == null || c.getPackageName().equals(p.packageName)) return;
 
         appInfoCache.put(p.packageName, ai);
+        checkKnownSpyware(p, out);
         String label = safeLabel(ai);
         String lower = (label + " " + p.packageName).toLowerCase(Locale.ROOT);
         Set<String> ps = new HashSet<>();
@@ -473,8 +509,80 @@ public final class SecurityScanner {
         }
 
         if (!system && ai.sourceDir != null && !ai.sourceDir.isEmpty()) {
-            out.addAll(StaticApkAnalyzer.analyze(ai.sourceDir, p.packageName));
+            List<ScanFinding> apkFindings = StaticApkAnalyzer.analyze(ai.sourceDir, p.packageName);
+            out.addAll(apkFindings);
+            checkKnownSpywareApk(p.packageName, apkFindings, out);
         }
+    }
+
+    private ThreatDatabase threats() {
+        if (threatDatabase == null) {
+            try (Reader reader = new InputStreamReader(
+                    c.getAssets().open("stalkerware.tsv"), StandardCharsets.UTF_8)) {
+                threatDatabase = ThreatDatabase.parse(reader);
+            } catch (IOException e) {
+                throw new IllegalStateException("A base de ameaças do aplicativo está ilegível.", e);
+            }
+        }
+        return threatDatabase;
+    }
+
+    private void checkKnownSpyware(PackageInfo p, List<ScanFinding> out) {
+        ThreatDatabase.Match match =
+                threats().matchIdentity(p.packageName, certificatesSha1(p));
+        if (match != null) out.add(knownSpywareFinding(match, p.packageName));
+    }
+
+    private void checkKnownSpywareApk(
+            String packageName, List<ScanFinding> apkFindings, List<ScanFinding> out) {
+        for (ScanFinding finding : apkFindings) {
+            if (!StaticApkAnalyzer.HASH_TITLE.equals(finding.title)) continue;
+            ThreatDatabase.Match match = threats().matchApk(finding.detail);
+            if (match != null) out.add(knownSpywareFinding(match, packageName));
+        }
+    }
+
+    static ScanFinding knownSpywareFinding(ThreatDatabase.Match match, String packageName) {
+        if (!match.stalkerware) {
+            return new ScanFinding(
+                    ScanFinding.Level.MEDIUM, "Aplicativo de monitoramento conhecido",
+                    "Corresponde a " + match.name + ", um aplicativo de controle parental ou"
+                            + " monitoramento que acompanha o uso do aparelho.",
+                    packageName, 6,
+                    "Confirme se você sabe que ele está instalado e concorda com o monitoramento");
+        }
+        boolean byName = match.evidence == ThreatDatabase.Evidence.PACKAGE;
+        String evidence = byName ? "O nome do pacote é igual ao de "
+                : match.evidence == ThreatDatabase.Evidence.CERTIFICATE
+                        ? "O aplicativo foi assinado com o certificado de "
+                        : "O arquivo do aplicativo é idêntico a uma amostra de ";
+        return new ScanFinding(
+                byName ? ScanFinding.Level.HIGH : ScanFinding.Level.CRITICAL,
+                byName ? "Possível aplicativo espião conhecido" : "Aplicativo espião conhecido",
+                evidence + match.name
+                        + ", catalogado como aplicativo de espionagem pela organização Echap.",
+                packageName, byName ? 12 : 15,
+                "Remover o aplicativo pode avisar quem o instalou. Se você suspeita de alguém"
+                        + " próximo, procure ajuda antes, usando outro aparelho; no Brasil, o Ligue 180"
+                        + " orienta mulheres em situação de violência");
+    }
+
+    /** SHA-1 of the current and past signing certificates, as published in threat lists. */
+    private List<String> certificatesSha1(PackageInfo p) {
+        android.content.pm.Signature[] signatures = p.signatures;
+        if (Build.VERSION.SDK_INT >= 28) {
+            if (p.signingInfo == null) return Collections.emptyList();
+            signatures = p.signingInfo.hasMultipleSigners()
+                    ? p.signingInfo.getApkContentsSigners()
+                    : p.signingInfo.getSigningCertificateHistory();
+        }
+        if (signatures == null) return Collections.emptyList();
+        List<String> result = new ArrayList<>();
+        for (android.content.pm.Signature signature : signatures) {
+            String hash = signature == null ? null : digest("SHA-1", signature.toByteArray());
+            if (hash != null) result.add(hash);
+        }
+        return result;
     }
 
     static String defaultInputMethodPackage(String setting) {
@@ -924,9 +1032,29 @@ public final class SecurityScanner {
                 null, adb == 1 ? 4 : 0,
                 adb == 1 ? "Desative quando não estiver usando ADB" : null));
 
+        checkPlayProtect(out);
         checkDevicePosture(out);
         checkDefaultInputMethod(out);
         checkDefaultCommunicationApps(out);
+    }
+
+    private void checkPlayProtect(List<ScanFinding> out) {
+        try {
+            // Only an explicit "off" is reported; the setting may be absent or restricted.
+            boolean off = Settings.Global.getInt(
+                            c.getContentResolver(), "package_verifier_user_consent", 0) == -1
+                    || Settings.Global.getInt(
+                            c.getContentResolver(), "package_verifier_enable", 1) == 0;
+            if (off) {
+                out.add(new ScanFinding(
+                        ScanFinding.Level.HIGH, "Play Protect desativado",
+                        "A verificação de aplicativos do Google está desligada. Golpistas costumam pedir isso para instalar aplicativos maliciosos.",
+                        null, 8,
+                        "Ative em Play Store > seu perfil > Play Protect > Configurações"));
+            }
+        } catch (SecurityException ignored) {
+            // Newer Android versions may hide this setting from ordinary apps.
+        }
     }
 
     private void checkDevicePosture(List<ScanFinding> out) {
@@ -1332,9 +1460,13 @@ public final class SecurityScanner {
         }
     }
 
-    private String sha256(byte[] bytes) {
+    private static String sha256(byte[] bytes) {
+        return digest("SHA-256", bytes);
+    }
+
+    private static String digest(String algorithm, byte[] bytes) {
         try {
-            MessageDigest d = MessageDigest.getInstance("SHA-256");
+            MessageDigest d = MessageDigest.getInstance(algorithm);
             byte[] digest = d.digest(bytes);
             StringBuilder sb = new StringBuilder();
             for (byte x : digest) {

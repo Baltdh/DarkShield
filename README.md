@@ -34,6 +34,12 @@ DarkShield é um auditor local de segurança para Android. O objetivo é reunir 
 - aplicativo padrão de SMS e aplicativo padrão de chamadas, mantidos como informação de revisão porque podem lidar diretamente com comunicações do dispositivo;
 - resumo por pacote com maior severidade, quantidade de achados, pontos brutos e uma classificação de evidência que separa informação, privacidade, capacidades para revisão, comportamento suspeito e indicadores fortes de ameaça.
 
+## Aplicativos espiões conhecidos
+
+O DarkShield compara pacote, certificado e SHA-256 dos aplicativos com uma lista local de 2.788 indicadores, convertida de [stalkerware-indicators](https://github.com/AssoEchap/stalkerware-indicators), da organização Echap, sob licença [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/). A lista não é completa e só muda quando o app é atualizado; `tools/update_threats.py` gera uma nova versão.
+
+A opção **Vigiar aplicativos novos** confere periodicamente o que foi instalado, atualizado ou recebeu acesso especial, e notifica quando o risco é alto ou crítico. O Android pode atrasar essa conferência para poupar bateria.
+
 ## Limitações importantes
 
 DarkShield não é um antivírus baseado em assinatura e não pode garantir que um aparelho está livre de malware. Um indicador isolado não prova invasão, stalkerware ou acesso remoto.
@@ -46,7 +52,7 @@ O uso de QUERY_ALL_PACKAGES pode estar sujeito às políticas de distribuição 
 
 ## Como interpretar o relatório
 
-O **score exibido** é uma medida heurística de revisão, não uma probabilidade de malware. O relatório soma os pontos positivos dos achados e aplica uma escala de exibição limitada a 100 (cada aplicativo contribui com no máximo 15 pontos; pontos exibidos = mínimo entre 100 e a soma limitada × 3). O campo de **pontos brutos** permanece separado para mostrar quando a escala já atingiu o teto.
+O **score exibido** é uma medida heurística de revisão, não uma probabilidade de malware. O relatório soma os pontos positivos dos achados e aplica uma escala de exibição limitada a 100 (cada aplicativo contribui com no máximo 15 pontos; pontos exibidos = mínimo entre 100 e a soma limitada × 3). A severidade mais alta também limita o score: até 25 com `LOW`, até 60 com `MEDIUM`, até 89 com `HIGH` e no mínimo 90 com `CRITICAL`. O campo de **pontos brutos** permanece separado para mostrar quando a escala já atingiu o teto.
 
 Os níveis são derivados da severidade dos achados encontrados: `CRITICAL` resulta em **RISCO CRÍTICO**; `HIGH`, em **RISCO ALTO**; `MEDIUM`, em **REVISÃO RECOMENDADA**; `LOW`, em **POUCOS INDICADORES**. Quando existem somente informações técnicas (`INFO`) ou nenhum achado, o estado é **SEM INDICADORES FORTES**.
 

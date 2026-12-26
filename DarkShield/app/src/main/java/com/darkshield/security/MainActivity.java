@@ -1,10 +1,12 @@
 package com.darkshield.security;
 
+import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,6 +19,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.darkshield.security.analysis.StaticApkAnalyzer;
@@ -32,12 +35,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 public class MainActivity extends android.app.Activity {
+    private static final int REQUEST_NOTIFICATIONS = 1;
     private static final String PREFS = "darkshield_ui";
     private static final String KEY_LAST_SCAN_MILLIS = "last_scan_millis";
     private TextView score, summary, report, lastScan, nextAction, coverageHint;
     private ScanProgressView scanProgress;
     private View resultSection;
     private Button scan, cancelScan, remediation, toggleTechnical;
+    private Switch appWatch;
     private ResultsPresenter results;
     private ScanReport lastScanReport;
     private String lastReport = "";
@@ -83,6 +88,43 @@ public class MainActivity extends android.app.Activity {
         findViewById(R.id.share).setOnClickListener(v -> shareReport());
         findViewById(R.id.copy).setOnClickListener(v -> copyReport());
         restoreLastScanTimestamp();
+
+        appWatch = findViewById(R.id.app_watch);
+        appWatch.setChecked(AppWatch.isEnabled(this));
+        appWatch.setOnClickListener(v -> changeAppWatch(appWatch.isChecked()));
+    }
+
+    private void changeAppWatch(boolean enable) {
+        if (!enable) {
+            AppWatch.disable(this);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            appWatch.setChecked(false);
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS},
+                    REQUEST_NOTIFICATIONS);
+            return;
+        }
+        boolean scheduled = AppWatch.enable(this);
+        appWatch.setChecked(scheduled);
+        Toast.makeText(this, scheduled
+                        ? "Vigia ativada."
+                        : "O Android não permitiu ativar a vigia.",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    @Override public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != REQUEST_NOTIFICATIONS) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            changeAppWatch(true);
+        } else {
+            Toast.makeText(this, "Sem permitir notificações, a vigia não consegue avisar você.",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override protected void onDestroy() {
