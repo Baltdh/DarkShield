@@ -83,4 +83,36 @@ public class SecurityScannerTest {
                         "2026-03-24", null));
     }
 
+    // AppOpsManager modes are inlined constants, so these run on a plain JVM.
+    @Test public void undeclaredPermissionIsNeverAccessEvenWhenAppOpsAllowsIt() {
+        assertFalse(SecurityScanner.isAccessEffective(
+                false, false, android.app.AppOpsManager.MODE_ALLOWED, false));
+        assertFalse(SecurityScanner.isAccessEffective(
+                false, true, android.app.AppOpsManager.MODE_ALLOWED, true));
+    }
+
+    @Test public void deniedRuntimePermissionIsNotAccessWhenAppOpsAllowsIt() {
+        assertFalse(SecurityScanner.isAccessEffective(
+                true, false, android.app.AppOpsManager.MODE_ALLOWED, false));
+    }
+
+    @Test public void runtimePermissionNeedsGrantAndOperation() {
+        assertTrue(SecurityScanner.isAccessEffective(
+                true, true, android.app.AppOpsManager.MODE_ALLOWED, false));
+        assertTrue(SecurityScanner.isAccessEffective(
+                true, true, android.app.AppOpsManager.MODE_FOREGROUND, false));
+        assertFalse(SecurityScanner.isAccessEffective(
+                true, true, android.app.AppOpsManager.MODE_IGNORED, false));
+        assertTrue(SecurityScanner.isAccessEffective(
+                true, true, SecurityScanner.NO_APP_OP, false));
+    }
+
+    @Test public void specialAccessFollowsTheOperationMode() {
+        assertTrue(SecurityScanner.isAccessEffective(
+                true, false, android.app.AppOpsManager.MODE_ALLOWED, true));
+        assertFalse(SecurityScanner.isAccessEffective(
+                true, true, android.app.AppOpsManager.MODE_ERRORED, true));
+        assertFalse(SecurityScanner.isAccessEffective(
+                true, false, android.app.AppOpsManager.MODE_DEFAULT, true));
+    }
 }

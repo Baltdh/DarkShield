@@ -10,6 +10,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class StaticApkAnalyzerTest {
@@ -815,6 +816,11 @@ public class StaticApkAnalyzerTest {
         assertTrue(second.delete());
     }
 
-
-
+    @Test public void ordinaryWordsAreNotInstrumentationMarkers() {
+        assertFalse(StaticApkAnalyzer.containsMarker("monday friday", "frida"));
+        assertTrue(StaticApkAnalyzer.containsMarker("friday frida-server", "frida"));
+        assertTrue(StaticApkAnalyzer.containsMarker("libfrida", "frida"));
+        assertFalse(StaticApkAnalyzer.containsMarker("lirirus", "riru"));
+        assertTrue(StaticApkAnalyzer.containsMarker("libriru_core.so", "riru"));
+    }
 }

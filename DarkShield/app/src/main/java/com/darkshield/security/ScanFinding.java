@@ -1,7 +1,16 @@
 package com.darkshield.security;
 
 public final class ScanFinding {
-    public enum Level { INFO, LOW, MEDIUM, HIGH, CRITICAL }
+    public enum Level {
+        INFO("Info"), LOW("Baixo"), MEDIUM("Médio"), HIGH("Alto"), CRITICAL("Crítico");
+
+        /** Severity name shown to the user. */
+        public final String label;
+
+        Level(String label) {
+            this.label = label;
+        }
+    }
     public final Level level;
     public final String title;
     public final String detail;

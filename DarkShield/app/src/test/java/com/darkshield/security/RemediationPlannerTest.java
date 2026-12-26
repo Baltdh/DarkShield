@@ -94,4 +94,20 @@ public class RemediationPlannerTest {
         assertFalse(actions.get(0).uninstallCandidate);
     }
 
+    @Test public void severeFindingIsNotHiddenByEarlierMinorOnes() {
+        List<ScanFinding> findings = new java.util.ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            findings.add(new ScanFinding(ScanFinding.Level.LOW,
+                    "Inicialização automática declarada", "d", "com.example.app" + i, 1, null));
+        }
+        findings.add(new ScanFinding(ScanFinding.Level.HIGH,
+                "Assinatura do aplicativo alterada", "Assinatura diferente",
+                "com.example.app0", 8, null));
+
+        RemediationPlanner.Action first = RemediationPlanner.plan(findings).get(0);
+
+        assertEquals("com.example.app0", first.packageName);
+        assertEquals("Assinatura diferente", first.reason);
+        assertTrue(first.uninstallCandidate);
+    }
 }

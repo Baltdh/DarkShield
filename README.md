@@ -1,6 +1,6 @@
 # DarkShield
 
-**Versão atual: 0.7.0**
+**Versão atual: 0.8.0**
 
 DarkShield é um auditor local de segurança para Android. O objetivo é reunir indicadores observáveis no próprio dispositivo para ajudar o usuário a revisar configurações, permissões e componentes potencialmente sensíveis.
 
@@ -46,11 +46,11 @@ O uso de QUERY_ALL_PACKAGES pode estar sujeito às políticas de distribuição 
 
 ## Como interpretar o relatório
 
-O **score exibido** é uma medida heurística de revisão, não uma probabilidade de malware. O relatório soma os pontos positivos dos achados e aplica uma escala de exibição limitada a 100 (pontos exibidos = mínimo de 100 e pontos brutos × 3). O campo de **pontos brutos** permanece separado para mostrar quando a escala já atingiu o teto.
+O **score exibido** é uma medida heurística de revisão, não uma probabilidade de malware. O relatório soma os pontos positivos dos achados e aplica uma escala de exibição limitada a 100 (cada aplicativo contribui com no máximo 15 pontos; pontos exibidos = mínimo entre 100 e a soma limitada × 3). O campo de **pontos brutos** permanece separado para mostrar quando a escala já atingiu o teto.
 
 Os níveis são derivados da severidade dos achados encontrados: `CRITICAL` resulta em **RISCO CRÍTICO**; `HIGH`, em **RISCO ALTO**; `MEDIUM`, em **REVISÃO RECOMENDADA**; `LOW`, em **POUCOS INDICADORES**. Quando existem somente informações técnicas (`INFO`) ou nenhum achado, o estado é **SEM INDICADORES FORTES**.
 
-Achados `INFO` são mantidos como informação técnica e não entram na contagem de itens que exigem revisão. O resumo por pacote mostra a maior severidade observada, a quantidade de achados relevantes e os pontos brutos acumulados; a lista detalhada de revisão não inclui os registros `INFO`.
+Achados `INFO` são mantidos como informação técnica e não entram na contagem de itens que exigem revisão. O resumo por pacote mostra em cartões a maior severidade observada, a quantidade de achados relevantes e os pontos brutos acumulados; a lista detalhada de revisão não inclui os registros `INFO`.
 
 ## Limites de custo da análise estática
 
@@ -63,7 +63,7 @@ Quando o final de uma entrada ZIP comprimida exigiria pular um prefixo descompac
 A forma recomendada de instalar é pela página **Releases** do repositório. O workflow de versão assinada publica um arquivo com nome fixo **`DarkShield.apk`**, evitando a necessidade de procurar o APK dentro dos artefatos internos do GitHub Actions.
 
 1. Abra **Releases**.
-2. Entre na versão mais recente, atualmente **DarkShield v0.7.0**.
+2. Entre na versão mais recente, por exemplo **DarkShield v0.8.0**.
 3. Baixe **`DarkShield.apk`**.
 4. Abra o APK no Android e confirme a instalação. Se o Android bloquear a instalação externa, autorize somente o aplicativo usado para abrir o arquivo.
 5. Opcionalmente, confira **`DarkShield.apk.sha256`** antes de instalar.

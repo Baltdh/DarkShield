@@ -368,4 +368,23 @@ public class ScanReportTest {
         assertTrue(blocks[1].contains("z-action"));
     }
 
+    @Test public void groupsPutTheDeviceFirstAndHonourTheFilter() {
+        ScanReport report = new ScanReport(java.util.Arrays.asList(
+                new ScanFinding(ScanFinding.Level.LOW, "a", "d", "com.example.low", 1, null),
+                new ScanFinding(ScanFinding.Level.LOW, "b", "d", "com.example.high", 1, null),
+                new ScanFinding(ScanFinding.Level.HIGH, "c", "d", "com.example.high", 8, null),
+                new ScanFinding(ScanFinding.Level.MEDIUM, "d", "d", null, 4, null),
+                new ScanFinding(ScanFinding.Level.INFO, "e", "d", "com.example.info", 0, null)));
+
+        java.util.List<ScanReport.Group> all = report.groups(null);
+        org.junit.Assert.assertEquals(3, all.size());
+        org.junit.Assert.assertNull(all.get(0).packageName);
+        org.junit.Assert.assertEquals("com.example.high", all.get(1).packageName);
+        org.junit.Assert.assertEquals(ScanFinding.Level.HIGH, all.get(1).level());
+
+        java.util.List<ScanReport.Group> high = report.groups(ScanFinding.Level.HIGH);
+        org.junit.Assert.assertEquals(1, high.size());
+        org.junit.Assert.assertEquals(1, high.get(0).findings.size());
+        org.junit.Assert.assertEquals(ScanFinding.Level.HIGH, report.highestLevel());
+    }
 }
